@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      background-color: transparent;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      width: 100%;
+      height: 100vh;
+      overflow: hidden;
+    }
+    
+    .chat-input-wrapper {
+      background-color: #262730; /* Streamlit dark gray */
+      border: 1px solid #464855;
+      border-radius: 32px;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      gap: 15px;
+      width: 95%;
+      max-width: 800px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+    }
+
+    .plus-icon {
+      color: #3b82f6;
+      font-size: 24px;
+      font-weight: bold;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .chat-input {
+      background: transparent;
+      border: none;
+      color: #ffffff !important;
+      font-size: 16px;
+      flex-grow: 1;
+      outline: none;
+      height: 40px;
+    }
+    
+    .chat-input::placeholder {
+      color: #888;
+    }
+
+    .icon-btn {
+      background: transparent;
+      border: none;
+      font-size: 22px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5px;
+      border-radius: 50%;
+      transition: background 0.2s;
+    }
+
+    .icon-btn:hover {
+      background-color: #3e404b;
+    }
+
+    .listening {
+      background-color: rgba(239, 68, 68, 0.2);
+      animation: pulse 1.5s infinite;
+    }
+    
+    @keyframes pulse {
+      0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+      70% { transform: scale(1.1); box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+      100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/streamlit-component-lib@1.3.0/dist/streamlit.js"></script>
+</head>
+<body>
+  <div class="chat-input-wrapper">
+    <div class="plus-icon">＋</div>
+    <input type="text" id="textInput" class="chat-input" placeholder="Type or click 🎤 to talk..." autocomplete="off">
+    
+    <button id="micBtn" class="icon-btn" title="Voice Input">🎤</button>
+    
+    <button class="icon-btn" title="Audio">〰️</button>
+  </div>
+
+  <script>
+    const textInput = document.getElementById("textInput");
+    const micBtn = document.getElementById("micBtn");
+    
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const synth = window.speechSynthesis;
+    let recognition = null;
+    let isListening = false;
+
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = 'en-US';
+
+      recognition.onstart = function() {
+        isListening = true;
+        micBtn.classList.add("listening");
+        textInput.placeholder = "Listening...";
+      };
+
+      recognition.onresult = function(event) {
+        const transcript = event.results[0][0].transcript;
+        textInput.value = transcript;
+        Streamlit.setComponentValue({
+          type: "input",
+          text: transcript,
+          source: "voice",
+          id: Date.now()
+        });
+      };
+
+      recognition.onerror = function(event) {
+        textInput.placeholder = "Error: " + event.error;
+        resetUI();
+        setTimeout(() => { textInput.placeholder = "Type or click 🎤 to talk..."; }, 2000);
+      };
+
+      recognition.onend = function() {
+        resetUI();
+      };
+    }
+
+    function resetUI() {
+      isListening = false;
+      micBtn.classList.remove("listening");
+      textInput.placeholder = "Type or click 🎤 to talk...";
+    }
+
+    micBtn.onclick = function() {
+      if (isListening) {
+        recognition.stop();
+      } else {
+        synth.cancel();
+        recognition.start();
+      }
+    };
+    
+    textInput.addEventListener("keydown", function(event) {
+      if (event.key === "Enter" && textInput.value.trim() !== "") {
+        const text = textInput.value.trim();
+        textInput.value = "";
+        synth.cancel();
+        Streamlit.setComponentValue({
+          type: "input",
+          text: text,
+          source: "text",
+          id: Date.now()
+        });
+      }
+    });
+
+    function onRender(event) {
+      const data = event.detail.args;
+      if (data && data.textToSpeak && data.textToSpeak !== "") {
+        const utterance = new SpeechSynthesisUtterance(data.textToSpeak);
+        let voices = synth.getVoices();
+        let englishVoice = voices.find(v => v.lang.includes('en'));
+        if (englishVoice) utterance.voice = englishVoice;
+        synth.speak(utterance);
+        Streamlit.setComponentValue({ type: "spoken", textId: data.textId });
+      }
+      Streamlit.setFrameHeight(100);
+    }
+
+    Streamlit.events.addEventListener(Streamlit.RENDER_EVENT, onRender);
+    Streamlit.setComponentReady();
+    Streamlit.setFrameHeight(100);
+  </script>
+</body>
+</html>
