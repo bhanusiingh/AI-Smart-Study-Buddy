@@ -28,10 +28,7 @@ Follow these steps to run the application on your computer:
 
 ### 2. Open Terminal / Command Prompt
 Navigate to the directory where you have saved the project files (`app.py` and `requirements.txt`).
-On Windows, you can open Command Prompt and run:
-```bash
-cd c:\Users\dy291\Desktop\PROJECT428
-```
+
 
 ### 3. Create a Virtual Environment (Optional but Recommended)
 **Windows:**
