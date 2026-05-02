@@ -5,6 +5,13 @@ import json
 import os
 import uuid
 from datetime import datetime
+from dotenv import load_dotenv
+
+# -----------------
+# Load Backend Config
+# -----------------
+load_dotenv()
+BACKEND_API_KEY = os.getenv("GEMINI_API_KEY")
 
 # -----------------
 # App Configuration
@@ -53,6 +60,29 @@ def load_global_notes():
 def save_global_notes(data):
     with open(GLOBAL_NOTES_DB, "w") as f:
         json.dump(data, f, indent=4)
+
+# -----------------
+# Knowledge Cache (Bypass API Limits)
+# -----------------
+CACHE_FILE = "knowledge_cache.json"
+
+def load_cache():
+    if os.path.exists(CACHE_FILE):
+        with open(CACHE_FILE, "r") as f:
+            return json.load(f)
+    return {}
+
+def save_to_cache(prompt, response):
+    cache = load_cache()
+    # Normalize prompt for better matching
+    key = prompt.strip().lower()
+    cache[key] = response
+    with open(CACHE_FILE, "w") as f:
+        json.dump(cache, f, indent=4)
+
+def get_from_cache(prompt):
+    cache = load_cache()
+    return cache.get(prompt.strip().lower())
 
 def login_user(email):
     db = load_db()
@@ -440,12 +470,42 @@ with st.sidebar:
         st.session_state.messages = []
         st.rerun()
 
-    # 🔐 Pull API Key from Persistent User Data
+    # 🔐 API Key Management
     user_data = st.session_state.user_data
-    api_key = user_data.get("api_key", st.session_state.api_key)
     
-    if not api_key:
-        st.warning("⚠️ API Key missing! Go to Profile Settings to add it.")
+    # Priority: Backend (.env) > User Profile > Session State
+    current_api_key = BACKEND_API_KEY or user_data.get("api_key") or st.session_state.api_key
+    
+    if not BACKEND_API_KEY:
+        st.markdown("### 🔐 AI Engine Key")
+        new_key = st.text_input("Gemini API Key", value=current_api_key, type="password", help="Get your key from https://aistudio.google.com/app/apikey")
+        
+        if new_key != current_api_key:
+            db = load_db()
+            db[st.session_state.user_email]["api_key"] = new_key
+            save_db(db)
+            st.session_state.user_data = db[st.session_state.user_email]
+            st.session_state.api_key = new_key
+            st.success("✅ Key Saved!")
+            st.rerun()
+
+        if st.button("🔌 Test Connection", use_container_width=True):
+            if not new_key:
+                st.error("Please enter an API Key first.")
+            else:
+                with st.spinner("Testing connection..."):
+                    try:
+                        genai.configure(api_key=new_key)
+                        genai.list_models()
+                        st.success("✅ Connection Successful!")
+                    except Exception as e:
+                        st.error(f"❌ Connection Failed: {e}")
+        st.divider()
+    else:
+        # Key is in backend, just store it in session for consistency
+        st.session_state.api_key = BACKEND_API_KEY
+        st.sidebar.success("📡 AI Engine: Backend Connected")
+        st.divider()
     
     st.markdown("### ⚙️ Configuration")
     
@@ -495,55 +555,95 @@ SYSTEM_PROMPT = f"You are a helpful AI study assistant specializing in {subject}
 def get_best_available_model(api_key):
     try:
         genai.configure(api_key=api_key)
-        best_model = "gemini-pro"
+        # Fetch all available models that support content generation
+        available_models = []
         for m in genai.list_models():
             if 'generateContent' in m.supported_generation_methods:
-                if 'flash' in m.name.lower():
-                    best_model = m.name
-                    break 
-                elif 'pro' in m.name.lower() and best_model == "gemini-pro":
-                    best_model = m.name
-        return best_model
-    except:
-        return "gemini-1.5-flash" # Default fallback
+                available_models.append(m.name)
+        
+        # Updated Priority List for 2026 Models
+        for preferred in ['models/gemini-flash-latest', 'models/gemini-2.5-flash-lite', 'models/gemini-1.5-flash', 'models/gemini-pro-latest', 'models/gemini-pro']:
+            if preferred in available_models:
+                return preferred
+        
+        # Fallback to the first available if none of our preferred ones match
+        if available_models:
+            return available_models[0]
+            
+        return "models/gemini-pro"
+    except Exception as e:
+        # Final fallback string
+        return "models/gemini-pro"
+
+import time
 
 def get_ai_response(prompt_text, include_history=False):
-    # Try user data first, then session state
-    key = st.session_state.user_data.get("api_key", st.session_state.api_key)
+    # 1. CHECK CACHE FIRST (Bypass limits)
+    cached_res = get_from_cache(prompt_text)
+    if cached_res:
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] 🧠 Knowledge Cache Hit! Bypassing API.")
+        return cached_res
+
+    # Priority: Backend > user_data > session_state
+    key = BACKEND_API_KEY or st.session_state.user_data.get("api_key") or st.session_state.api_key
     if not key:
-        st.error("🔑 **Authentication Required**: Please enter your Gemini API key in the Profile Settings.")
+        st.error("🔑 **Authentication Required**: Please enter your Gemini API key in the Sidebar.")
         st.stop()
     
     genai.configure(api_key=key)
     generation_config = {"temperature": 0.5, "top_p": 0.9}
     
-    try:
-        best_model = get_best_available_model(key)
-        
-        model = genai.GenerativeModel(
-            model_name=best_model,
-            generation_config=generation_config,
-            system_instruction=SYSTEM_PROMPT
-        )
-        
-        if include_history and len(st.session_state.messages) > 0:
-            gemini_history = []
-            for msg in st.session_state.messages:
-                role = "model" if msg["role"] == "assistant" else "user"
-                gemini_history.append({"role": role, "parts": [msg["content"]]})
-                
-            chat = model.start_chat(history=gemini_history)
-            response = chat.send_message(prompt_text)
-            award_xp(st.session_state.user_email, 20) 
-            return response.text
-        else:
-            response = model.generate_content(prompt_text)
-            award_xp(st.session_state.user_email, 20) 
-            return response.text
+    max_retries = 3
+    retry_delay = 2 # Initial delay in seconds
+    
+    for attempt in range(max_retries):
+        try:
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] API Call Attempt {attempt + 1}...")
+            best_model = get_best_available_model(key)
             
-    except Exception as e:
-        st.error(f"⚠️ **API Error**: {e}")
-        return None
+            model = genai.GenerativeModel(
+                model_name=best_model,
+                generation_config=generation_config,
+                system_instruction=SYSTEM_PROMPT
+            )
+            
+            if include_history and len(st.session_state.messages) > 0:
+                gemini_history = []
+                # OPTIMIZATION: Limit context to last 10 messages to stay within Token Limits
+                history_subset = st.session_state.messages[-10:]
+                for msg in history_subset:
+                    role = "model" if msg["role"] == "assistant" else "user"
+                    gemini_history.append({"role": role, "parts": [msg["content"]]})
+                    
+                chat = model.start_chat(history=gemini_history)
+                response = chat.send_message(prompt_text)
+                award_xp(st.session_state.user_email, 20) 
+                
+                # Save to cache for future use
+                save_to_cache(prompt_text, response.text)
+                return response.text
+            else:
+                response = model.generate_content(prompt_text)
+                award_xp(st.session_state.user_email, 20) 
+                
+                # Save to cache
+                save_to_cache(prompt_text, response.text)
+                return response.text
+                
+        except Exception as e:
+            error_msg = str(e).lower()
+            if "429" in error_msg or "resource_exhausted" in error_msg or "quota" in error_msg:
+                if attempt < max_retries - 1:
+                    st.warning(f"⚠️ **Rate Limit Hit**: Retrying in {retry_delay}s...")
+                    time.sleep(retry_delay)
+                    retry_delay *= 2 
+                else:
+                    st.error("⚠️ **API Quota Reached**: Your current API key has hit its limit. Please update your `.env` file with a new key and restart the app.")
+                    # Still provide a fallback so the UI doesn't look empty
+                    return "I've hit my temporary knowledge limit for this key. Please wait a moment or update my configuration!"
+            else:
+                st.error(f"⚠️ **Technical Glitch**: {e}")
+                return None
 
 # -----------------
 # Feature Handlers
@@ -914,26 +1014,7 @@ elif feature == "⚙️ Profile Settings":
     user_email = st.session_state.user_email
     user_data = st.session_state.user_data
     
-    # 🔐 API Key Management
-    with st.container(border=True):
-        st.markdown("### 🔐 AI Engine Configuration")
-        st.markdown("<p style='color: #64748b; margin-top: -10px;'>Your Gemini API key is saved to your profile and will persist even after refresh.</p>", unsafe_allow_html=True)
-        
-        current_api_key = user_data.get("api_key", st.session_state.api_key)
-        col_api, col_link = st.columns([3, 2])
-        with col_api:
-            new_api_key = st.text_input("Gemini API Key", value=current_api_key, type="password")
-        with col_link:
-            st.markdown("<div style='margin-top: 28px;'><a href='https://aistudio.google.com/app/apikey' target='_blank' style='color: #3b82f6; text-decoration: none; font-weight: 600;'>🔗 Get a free key here</a></div>", unsafe_allow_html=True)
-        
-        if new_api_key != current_api_key:
-            db = load_db()
-            db[user_email]["api_key"] = new_api_key
-            save_db(db)
-            st.session_state.user_data = db[user_email]
-            st.session_state.api_key = new_api_key
-            st.success("✅ AI Engine Key saved to profile!")
-            st.rerun()
+    # API Key is now handled exclusively via the backend (.env file) as per requirements.
 
     with st.container(border=True):
         st.markdown("### 👤 Update Profile")
